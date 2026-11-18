@@ -1,7 +1,7 @@
 const express = require('express');
 const { check } = require('express-validator');
 
-const { crearCliente, buscarClientePorDni, crearVenta2 } = require('../controlador/ventas');
+const { crearCliente, buscarClientePorDni, crearVenta2, eliminarVenta, editarVenta, crearVenta3 } = require('../controlador/ventas');
 const { validarJWTVentas } = require('../midelwaresdefin/ValidarJWT_ventas');
 const { validarCampos } = require('../midelwaresdefin/ValidarCampos');
 const { validarJWTRolesGerencia } = require('../midelwaresdefin/validarJWTRolesGerencia');
@@ -24,20 +24,16 @@ routerVentas.post('/new-clientes',
 //bhuscar cliente por dni
 routerVentas.get('/buscar-cliente/:dni', validarJWTRolesGerencia, buscarClientePorDni);
 
+routerVentas.delete('/del/:id', validarJWTRolesGerencia, eliminarVenta);
+
+routerVentas.put('/edit/:id', validarJWTRolesGerencia, editarVenta);
+
 
 //para actualizar toda la venta
 //routerVentas.put('/update-vta/:id', actualizarVenta);
   //procesar venta 2
 routerVentas.post('/ventas-procesar',
      validarJWTRolesGerencia,
-      crearVenta2);
-
-
-    
-
-
-
-
-
+      crearVenta3);
 
 module.exports = routerVentas;
