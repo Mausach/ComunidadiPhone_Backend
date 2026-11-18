@@ -1303,27 +1303,13 @@ const crearVenta3 = async (req, res) => {
                 }
 
                 // ==========================================
-                // 🔄 RECONECTAR EQUIPO HUÉRFANO O REUTILIZAR EXISTENTE
+                // 🔄 RECONECTAR EQUIPO HUÉRFANO
+                // ⚠️ SOLO tocamos ventaOrigen. NO tocamos
+                // disponible, ventaAsociada ni fechaVenta.
                 // ==========================================
                 console.log(`🔄 Reconectando equipo canje: ${equipoExistente.nombre} (IMEI: ${equipoExistente.imei})`);
 
-                equipoExistente.origen = 'canje';
-                equipoExistente.ventaOrigen = ventaGuardada._id;  // 👈 RECONEXIÓN
-                equipoExistente.nombre = equipoCanje.nombre || equipoExistente.nombre;
-                equipoExistente.modelo = equipoCanje.modelo || equipoExistente.modelo || '';
-                equipoExistente.capacidad = equipoCanje.capacidad || equipoExistente.capacidad || '';
-                equipoExistente.color = equipoCanje.color || equipoExistente.color || '';
-                equipoExistente.bateria = equipoCanje.bateria || equipoExistente.bateria || '';
-                equipoExistente.estado = equipoCanje.estado || 'bueno';
-                equipoExistente.valorTasado = equipoCanje.valorTasado;
-                equipoExistente.localidad = localidad || equipoExistente.localidad || '';
-                equipoExistente.precioCompra = 0;
-                equipoExistente.precioVenta = 0;
-                equipoExistente.proveedor = {};
-                equipoExistente.fechaRecepcion = fechaRealizadaARG;
-                equipoExistente.fechaVenta = null;
-                equipoExistente.disponible = true;
-                equipoExistente.ventaAsociada = null;
+                equipoExistente.ventaOrigen = ventaGuardada._id;  // 👈 ÚNICO CAMPO QUE SE TOCA
 
                 equipoExistente.notas.push({
                     texto: `[RECONEXIÓN POR CANJE] Equipo reconectado a venta #${ventaGuardada._id} (Contrato N° ${ventaGuardada.numeroContratoFormateado || numeroContrato}). Valor tasado: $${equipoCanje.valorTasado}. Cliente: ${clienteDB.nombre} ${clienteDB.apellido}`,
