@@ -1,7 +1,7 @@
 const express = require('express');
 const { check } = require('express-validator');
 
-const { crearCliente, buscarClientePorDni, crearVenta2, eliminarVenta, editarVenta, crearVenta3 } = require('../controlador/ventas');
+const { crearCliente, buscarClientePorDni, crearVenta2, eliminarVenta, editarVenta, crearVenta3, agregarCuotasVenta } = require('../controlador/ventas');
 const { validarJWTVentas } = require('../midelwaresdefin/ValidarJWT_ventas');
 const { validarCampos } = require('../midelwaresdefin/ValidarCampos');
 const { validarJWTRolesGerencia } = require('../midelwaresdefin/validarJWTRolesGerencia');
@@ -35,5 +35,7 @@ routerVentas.put('/edit/:id', validarJWTRolesGerencia, editarVenta);
 routerVentas.post('/ventas-procesar',
      validarJWTRolesGerencia,
       crearVenta3);
+
+routerVentas.post('/agg/:id/agregar-cuotas', validarJWTRolesGerencia, agregarCuotasVenta);    
 
 module.exports = routerVentas;

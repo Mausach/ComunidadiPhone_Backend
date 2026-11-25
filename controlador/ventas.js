@@ -849,7 +849,6 @@ const crearVenta3 = async (req, res) => {
 
         // ==========================================
         // 👉 NUEVA DIRECTIVA: Salto de mes condicional
-        // Si la venta es el 27 o posterior, la primera cuota se salta un mes.
         // ==========================================
         const fechaInicioCuotas = new Date(fechaRealizadaARG);
         const diaDeLaVenta = fechaInicioCuotas.getDate();
@@ -966,7 +965,7 @@ const crearVenta3 = async (req, res) => {
         }
 
         // ==========================================
-        // VALIDAR IMEI DEL EQUIPO CANJE (solo si ya es canje activo)
+        // VALIDAR IMEI DEL EQUIPO CANJE
         // ==========================================
         if (equipoCanje?.imei && esPlanCanje) {
             const imeiCanjeExistente = await Equipos.findOne({
@@ -1119,9 +1118,8 @@ const crearVenta3 = async (req, res) => {
                     frecuencia: frecuencia || 'mensual'
                 });
 
-                // ⚠️ NO se marca la primera cuota como pagada (regla 4)
-
-                montoTotal = equipoSeleccionadoInfo?.precioVenta || producto.valor;
+                // 👇 FIX: montoTotal = cuotas + valorTasado (coherente con sistema1/2)
+                montoTotal = (montoCuota * cantidadCuotas) + equipoCanje.valorTasado;
                 frecuenciaCuota = frecuencia || 'mensual';
                 break;
         }
@@ -1138,6 +1136,7 @@ const crearVenta3 = async (req, res) => {
             montoPagadoInicial += cuotasGeneradas[0].montoCuota;
         }
 
+        // plan_canje_cuotas: el valor tasado cuenta como pago inicial
         if (tipoVenta === 'plan_canje_cuotas' && equipoCanje?.valorTasado) {
             montoPagadoInicial += equipoCanje.valorTasado;
         }
@@ -1273,7 +1272,6 @@ const crearVenta3 = async (req, res) => {
 
         // ==========================================
         // 🔄 GESTIÓN DE EQUIPO CANJE CON RECONEXIÓN
-        // (plan_canje y plan_canje_cuotas)
         // ==========================================
         if (esPlanCanje && equipoCanje) {
             let equipoExistente = null;
@@ -1283,15 +1281,11 @@ const crearVenta3 = async (req, res) => {
             }
 
             if (equipoExistente) {
-                // ==========================================
-                // VALIDAR QUE NO ESTÉ VINCULADO A OTRA VENTA ACTIVA
-                // ==========================================
+                // Validar que no esté vinculado a otra venta activa
                 if (equipoExistente.ventaOrigen) {
                     const ventaVinculada = await Venta.findById(equipoExistente.ventaOrigen);
 
                     if (ventaVinculada && ventaVinculada.estado) {
-                        // ❌ Ya está vinculado a una venta activa → rechazar
-                        // Rollback: eliminar la venta recién creada
                         await Venta.findByIdAndDelete(ventaGuardada._id);
 
                         return res.status(400).json({
@@ -1299,17 +1293,12 @@ const crearVenta3 = async (req, res) => {
                             message: `El equipo canje con IMEI ${equipoCanje.imei} ya está vinculado a la venta activa N° ${ventaVinculada.numeroContratoFormateado || ventaVinculada.numeroContrato}. No se puede reconectar.`
                         });
                     }
-                    // Si la venta vinculada NO está activa (fue eliminada), seguimos → reconectamos
                 }
 
-                // ==========================================
-                // 🔄 RECONECTAR EQUIPO HUÉRFANO
-                // ⚠️ SOLO tocamos ventaOrigen. NO tocamos
-                // disponible, ventaAsociada ni fechaVenta.
-                // ==========================================
+                // Reconectar SOLO ventaOrigen
                 console.log(`🔄 Reconectando equipo canje: ${equipoExistente.nombre} (IMEI: ${equipoExistente.imei})`);
 
-                equipoExistente.ventaOrigen = ventaGuardada._id;  // 👈 ÚNICO CAMPO QUE SE TOCA
+                equipoExistente.ventaOrigen = ventaGuardada._id;
 
                 equipoExistente.notas.push({
                     texto: `[RECONEXIÓN POR CANJE] Equipo reconectado a venta #${ventaGuardada._id} (Contrato N° ${ventaGuardada.numeroContratoFormateado || numeroContrato}). Valor tasado: $${equipoCanje.valorTasado}. Cliente: ${clienteDB.nombre} ${clienteDB.apellido}`,
@@ -1322,9 +1311,6 @@ const crearVenta3 = async (req, res) => {
 
                 await equipoExistente.save();
             } else {
-                // ==========================================
-                // ➕ CREAR NUEVO EQUIPO CANJE (flujo normal)
-                // ==========================================
                 console.log(`➕ Creando nuevo equipo canje: ${equipoCanje.nombre}`);
 
                 const datosEquipoCanje = {
@@ -1520,6 +1506,7 @@ const editarVenta = async (req, res) => {
             vendedor,
             garante,
             pagos,
+            cuotas,
             descuentos,
             documentacion,
             conducta_pago,
@@ -1549,19 +1536,17 @@ const editarVenta = async (req, res) => {
             timeZone: 'America/Argentina/Buenos_Aires'
         }));
 
+        const usuarioEdicion = req.usuario?.nombre || vendedor || 'Sistema';
+
         // ==========================================
         // 1. LOCALIDAD (+ actualizar equipo por IMEI)
         // ==========================================
         if (localidad !== undefined && localidad.trim() !== '') {
             const localidadNueva = localidad.toLowerCase().trim();
-            const localidadAnterior = venta.localidad;
-
             venta.localidad = localidadNueva;
 
-            // Actualizar el equipo asociado (si tiene IMEI)
             if (venta.producto?.imei) {
                 const equipo = await Equipos.findOne({ imei: venta.producto.imei });
-
                 if (equipo && equipo.localidad !== localidadNueva) {
                     await Equipos.findByIdAndUpdate(
                         equipo._id,
@@ -1595,7 +1580,7 @@ const editarVenta = async (req, res) => {
         }
 
         // ==========================================
-        // 5. GARANTE (todos los campos)
+        // 5. GARANTE
         // ==========================================
         if (garante && typeof garante === 'object') {
             const camposGarante = [
@@ -1614,8 +1599,7 @@ const editarVenta = async (req, res) => {
         }
 
         // ==========================================
-        // 6. PAGOS (reemplaza el array completo)
-        //    Respeta la fecha original si no viene
+        // 6. PAGOS
         // ==========================================
         if (pagos !== undefined) {
             if (!Array.isArray(pagos)) {
@@ -1634,10 +1618,8 @@ const editarVenta = async (req, res) => {
                 }
             }
 
-            // Mapear pagos nuevos manteniendo fechas originales donde se pueda
             const pagosProcesados = pagos.map((pago, index) => {
                 const pagoOriginal = venta.pagos?.[index];
-
                 return {
                     monto: Number(pago.monto),
                     metodo: pago.metodo.trim(),
@@ -1652,7 +1634,78 @@ const editarVenta = async (req, res) => {
         }
 
         // ==========================================
-        // 7. DESCUENTOS (reemplaza el array completo)
+        // 7. CUOTAS (solo montoCuota)
+        // ==========================================
+        if (cuotas !== undefined) {
+            if (!Array.isArray(cuotas)) {
+                return res.status(400).json({
+                    ok: false,
+                    message: 'cuotas debe ser un array'
+                });
+            }
+
+            for (const c of cuotas) {
+                if (!c.numeroCuota || c.montoCuota === undefined) {
+                    return res.status(400).json({
+                        ok: false,
+                        message: 'Cada cuota debe tener numeroCuota y montoCuota'
+                    });
+                }
+
+                if (isNaN(Number(c.montoCuota)) || Number(c.montoCuota) <= 0) {
+                    return res.status(400).json({
+                        ok: false,
+                        message: `La cuota ${c.numeroCuota} tiene montoCuota inválido (debe ser > 0)`
+                    });
+                }
+            }
+
+            const cuotasEditadas = [];
+
+            for (const cuotaData of cuotas) {
+                const cuota = venta.cuotas.find(c => c.numeroCuota === Number(cuotaData.numeroCuota));
+
+                if (!cuota) {
+                    return res.status(400).json({
+                        ok: false,
+                        message: `La cuota ${cuotaData.numeroCuota} no existe en la venta`
+                    });
+                }
+
+                const montoAnterior = cuota.montoCuota;
+                const montoNuevo = Number(cuotaData.montoCuota);
+
+                if (montoAnterior === montoNuevo) continue;
+
+                cuota.montoCuota = montoNuevo;
+
+                if (!cuota.notas) cuota.notas = [];
+                cuota.notas.push({
+                    texto: `[EDICIÓN MONTO] Monto anterior: $${montoAnterior.toLocaleString('es-AR')} → Monto nuevo: $${montoNuevo.toLocaleString('es-AR')} - Por: ${usuarioEdicion}`,
+                    fecha: fechaEdicionARG,
+                    usuario: { nombre: usuarioEdicion }
+                });
+
+                cuotasEditadas.push({
+                    numeroCuota: cuota.numeroCuota,
+                    montoAnterior,
+                    montoNuevo
+                });
+            }
+
+            if (cuotasEditadas.length > 0) {
+                if (!venta.notas) venta.notas = [];
+                venta.notas.push({
+                    texto: `[EDICIÓN CUOTAS] Se modificó el monto de ${cuotasEditadas.length} cuota(s): ${cuotasEditadas.map(c => `#${c.numeroCuota}: $${c.montoAnterior.toLocaleString('es-AR')} → $${c.montoNuevo.toLocaleString('es-AR')}`).join(' | ')}`,
+                    fecha: fechaEdicionARG,
+                    tipo: 'importante',
+                    usuario: { nombre: usuarioEdicion }
+                });
+            }
+        }
+
+        // ==========================================
+        // 8. DESCUENTOS
         // ==========================================
         if (descuentos !== undefined) {
             if (!Array.isArray(descuentos)) {
@@ -1675,7 +1728,7 @@ const editarVenta = async (req, res) => {
         }
 
         // ==========================================
-        // 8. DOCUMENTACIÓN
+        // 9. DOCUMENTACIÓN
         // ==========================================
         if (documentacion && typeof documentacion === 'object') {
             if (documentacion.urlCarpeta !== undefined) {
@@ -1687,7 +1740,6 @@ const editarVenta = async (req, res) => {
             if (documentacion.subidoPor !== undefined) {
                 venta.documentacion.subidoPor = documentacion.subidoPor || null;
             }
-            // Si se actualiza la URL, se marca la fecha de subida automáticamente
             if (documentacion.urlCarpeta && documentacion.urlCarpeta !== '') {
                 venta.documentacion.fechaSubida = fechaEdicionARG;
             }
@@ -1696,7 +1748,7 @@ const editarVenta = async (req, res) => {
         }
 
         // ==========================================
-        // 9. CONDUCTA DE PAGO
+        // 10. CONDUCTA DE PAGO
         // ==========================================
         if (conducta_pago !== undefined) {
             const conductasValidas = ['al dia', 'cancelado', 'refinanciado', 'atrasado', 'cobro judicial', 'caducado'];
@@ -1711,24 +1763,53 @@ const editarVenta = async (req, res) => {
         }
 
         // ==========================================
-        // 10. ESTADO
+        // 11. ESTADO
         // ==========================================
         if (estado !== undefined && typeof estado === 'boolean') {
             venta.estado = estado;
         }
 
         // ==========================================
-        // 11. RECALCULAR MONTO PAGADO
-        //     (misma fórmula que crearVenta2/3)
+        // 12. RECALCULAR MONTO TOTAL
+        //     (si se editaron cuotas → recalcular igual que crearVenta3)
+        // ==========================================
+        if (cuotas !== undefined && cuotas.length > 0) {
+            let montoTotalRecalculado = 0;
+            const totalDescuentos = (venta.descuentos || []).reduce((sum, d) => sum + d.monto, 0);
+
+            if (venta.tipoVenta === 'sistema1') {
+                // sistema1: (suma cuotas) + pagos
+                const sumaCuotas = venta.cuotas.reduce((sum, c) => sum + (c.montoCuota || 0), 0);
+                const sumaPagos = (venta.pagos || []).reduce((sum, p) => sum + p.monto, 0);
+                montoTotalRecalculado = sumaCuotas + sumaPagos - totalDescuentos;
+
+            } else if (venta.tipoVenta === 'sistema2') {
+                // sistema2: suma cuotas
+                const sumaCuotas = venta.cuotas.reduce((sum, c) => sum + (c.montoCuota || 0), 0);
+                montoTotalRecalculado = sumaCuotas - totalDescuentos;
+
+            } else if (venta.tipoVenta === 'plan_canje_cuotas') {
+                // 👇 FIX: montoTotal = suma cuotas + valorTasado (igual que crearVenta3)
+                const sumaCuotas = venta.cuotas.reduce((sum, c) => sum + (c.montoCuota || 0), 0);
+                const equipoCanje = await Equipos.findOne({ ventaOrigen: venta._id });
+                const valorTasado = equipoCanje?.valorTasado || 0;
+                montoTotalRecalculado = sumaCuotas + valorTasado - totalDescuentos;
+            }
+
+            if (montoTotalRecalculado > 0) {
+                venta.montoTotal = montoTotalRecalculado;
+            }
+        }
+
+        // ==========================================
+        // 13. RECALCULAR MONTO PAGADO
         // ==========================================
         let montoPagadoRecalculado = 0;
 
-        // Suma de pagos iniciales
         if (venta.pagos && venta.pagos.length > 0) {
             montoPagadoRecalculado = venta.pagos.reduce((total, p) => total + p.monto, 0);
         }
 
-        // sistema2: la primera cuota cuenta como pago
         if (venta.tipoVenta === 'sistema2' && venta.cuotas?.length > 0) {
             const cuotaUno = venta.cuotas.find(c => c.numeroCuota === 1);
             if (cuotaUno && cuotaUno.estado_cuota === 'pagada') {
@@ -1736,9 +1817,7 @@ const editarVenta = async (req, res) => {
             }
         }
 
-        // plan_canje_cuotas: el valor tasado cuenta como pago inicial
         if (venta.tipoVenta === 'plan_canje_cuotas') {
-            // Buscar el equipo canje vinculado para obtener el valor tasado
             const equipoCanje = await Equipos.findOne({ ventaOrigen: venta._id });
             if (equipoCanje?.valorTasado) {
                 montoPagadoRecalculado += equipoCanje.valorTasado;
@@ -1783,6 +1862,252 @@ const editarVenta = async (req, res) => {
     }
 };
 
+// ==========================================
+// ➕ AGREGAR CUOTAS A UNA VENTA
+// ==========================================
+const agregarCuotasVenta = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { cuotasNuevas, usuario } = req.body;
+
+        // ==========================================
+        // VALIDACIONES
+        // ==========================================
+        if (!id) {
+            return res.status(400).json({
+                ok: false,
+                message: 'El ID de la venta es obligatorio'
+            });
+        }
+
+        if (!Array.isArray(cuotasNuevas) || cuotasNuevas.length === 0) {
+            return res.status(400).json({
+                ok: false,
+                message: 'Debe enviar al menos una cuota en cuotasNuevas'
+            });
+        }
+
+        const venta = await Venta.findById(id);
+
+        if (!venta) {
+            return res.status(404).json({
+                ok: false,
+                message: 'Venta no encontrada'
+            });
+        }
+
+        // Solo se pueden agregar cuotas a ventas que manejen cuotas
+        const tiposConCuotas = ['sistema1', 'sistema2', 'plan_canje_cuotas'];
+        if (!tiposConCuotas.includes(venta.tipoVenta)) {
+            return res.status(400).json({
+                ok: false,
+                message: `No se pueden agregar cuotas a una venta de tipo "${venta.tipoVenta}". Solo aplica a: ${tiposConCuotas.join(', ')}`
+            });
+        }
+
+        // Validar cada cuota nueva
+        for (const c of cuotasNuevas) {
+            if (c.montoCuota === undefined || isNaN(Number(c.montoCuota)) || Number(c.montoCuota) <= 0) {
+                return res.status(400).json({
+                    ok: false,
+                    message: 'Cada cuota nueva debe tener montoCuota > 0'
+                });
+            }
+        }
+
+        const fechaEdicionARG = new Date(new Date().toLocaleString('en-US', {
+            timeZone: 'America/Argentina/Buenos_Aires'
+        }));
+
+        const usuarioEdicion = usuario?.nombre || req.usuario?.nombre || 'Sistema';
+
+        // ==========================================
+        // CALCULAR SIGUIENTE NÚMERO DE CUOTA
+        // ==========================================
+        const maxNumero = venta.cuotas?.length > 0
+            ? Math.max(...venta.cuotas.map(c => c.numeroCuota))
+            : 0;
+
+        // ==========================================
+        // CALCULAR FECHAS DE COBRO
+        // ==========================================
+        const frecuencia = venta.frecuenciaCuota || 'mensual';
+
+        let fechaBase;
+        if (venta.cuotas?.length > 0) {
+            const ultimaCuota = venta.cuotas.reduce((prev, current) =>
+                (prev.numeroCuota > current.numeroCuota) ? prev : current
+            );
+            fechaBase = ultimaCuota.fechaCobro
+                ? new Date(ultimaCuota.fechaCobro)
+                : new Date(venta.fechaRealizada);
+        } else {
+            fechaBase = new Date(venta.fechaRealizada);
+        }
+
+        const sumarFrecuencia = (fecha, freq, veces = 1) => {
+            const nueva = new Date(fecha);
+            switch (freq) {
+                case 'diario':
+                    nueva.setDate(nueva.getDate() + veces);
+                    break;
+                case 'semanal':
+                    nueva.setDate(nueva.getDate() + (7 * veces));
+                    break;
+                case 'quincenal':
+                    nueva.setDate(nueva.getDate() + (15 * veces));
+                    break;
+                case 'mensual':
+                default:
+                    nueva.setMonth(nueva.getMonth() + veces);
+                    break;
+            }
+            return nueva;
+        };
+
+        // ==========================================
+        // CREAR LAS CUOTAS NUEVAS
+        // ==========================================
+        const cuotasCreadas = [];
+
+        cuotasNuevas.forEach((c, index) => {
+            const numeroCuota = maxNumero + index + 1;
+            const montoCuota = Number(c.montoCuota);
+
+            let fechaCobro;
+            if (c.fechaCobro) {
+                fechaCobro = new Date(c.fechaCobro + 'T00:00:00-03:00');
+            } else {
+                fechaCobro = sumarFrecuencia(fechaBase, frecuencia, index + 1);
+            }
+
+            const nuevaCuota = {
+                numeroCuota,
+                montoCuota,
+                montoPagado: 0,
+                recargos: [],
+                metodoPago: null,
+                notas: [{
+                    texto: `[CUOTA AGREGADA] Cuota #${numeroCuota} creada con monto $${montoCuota.toLocaleString('es-AR')} - Por: ${usuarioEdicion}`,
+                    fecha: fechaEdicionARG,
+                    usuario: { nombre: usuarioEdicion }
+                }],
+                fechaCobro,
+                estado_cuota: 'pendiente'
+            };
+
+            venta.cuotas.push(nuevaCuota);
+
+            cuotasCreadas.push({
+                numeroCuota,
+                montoCuota,
+                fechaCobro
+            });
+        });
+
+        // ==========================================
+        // NOTA GENERAL EN LA VENTA
+        // ==========================================
+        if (!venta.notas) venta.notas = [];
+        venta.notas.push({
+            texto: `[CUOTAS AGREGADAS] Se agregaron ${cuotasCreadas.length} cuota(s): ${cuotasCreadas.map(c => `#${c.numeroCuota}: $${c.montoCuota.toLocaleString('es-AR')}`).join(' | ')} - Por: ${usuarioEdicion}`,
+            fecha: fechaEdicionARG,
+            tipo: 'importante',
+            usuario: { nombre: usuarioEdicion }
+        });
+
+        // ==========================================
+        // RECALCULAR MONTO TOTAL
+        // (misma lógica que crearVenta3)
+        // ==========================================
+        const totalDescuentos = (venta.descuentos || []).reduce((sum, d) => sum + d.monto, 0);
+
+        if (venta.tipoVenta === 'sistema1') {
+            // sistema1: (suma cuotas) + pagos
+            const sumaCuotas = venta.cuotas.reduce((sum, c) => sum + (c.montoCuota || 0), 0);
+            const sumaPagos = (venta.pagos || []).reduce((sum, p) => sum + p.monto, 0);
+            venta.montoTotal = sumaCuotas + sumaPagos - totalDescuentos;
+
+        } else if (venta.tipoVenta === 'sistema2') {
+            // sistema2: suma cuotas
+            const sumaCuotas = venta.cuotas.reduce((sum, c) => sum + (c.montoCuota || 0), 0);
+            venta.montoTotal = sumaCuotas - totalDescuentos;
+
+        } else if (venta.tipoVenta === 'plan_canje_cuotas') {
+            // 👇 FIX: montoTotal = suma cuotas + valorTasado (igual que crearVenta3)
+            const sumaCuotas = venta.cuotas.reduce((sum, c) => sum + (c.montoCuota || 0), 0);
+            const equipoCanje = await Equipos.findOne({ ventaOrigen: venta._id });
+            const valorTasado = equipoCanje?.valorTasado || 0;
+            venta.montoTotal = sumaCuotas + valorTasado - totalDescuentos;
+        }
+
+        // ==========================================
+        // RECALCULAR MONTO PAGADO
+        // ==========================================
+        let montoPagadoRecalculado = 0;
+
+        if (venta.pagos && venta.pagos.length > 0) {
+            montoPagadoRecalculado = venta.pagos.reduce((total, p) => total + p.monto, 0);
+        }
+
+        if (venta.tipoVenta === 'sistema2' && venta.cuotas?.length > 0) {
+            const cuotaUno = venta.cuotas.find(c => c.numeroCuota === 1);
+            if (cuotaUno && cuotaUno.estado_cuota === 'pagada') {
+                montoPagadoRecalculado += cuotaUno.montoPagado || cuotaUno.montoCuota || 0;
+            }
+        }
+
+        if (venta.tipoVenta === 'plan_canje_cuotas') {
+            const equipoCanje = await Equipos.findOne({ ventaOrigen: venta._id });
+            if (equipoCanje?.valorTasado) {
+                montoPagadoRecalculado += equipoCanje.valorTasado;
+            }
+        }
+
+        venta.montoPagado = montoPagadoRecalculado;
+
+        // ==========================================
+        // GUARDAR
+        // ==========================================
+        await venta.save();
+
+        return res.status(201).json({
+            ok: true,
+            message: `${cuotasCreadas.length} cuota(s) agregada(s) exitosamente`,
+            data: {
+                ventaId: venta._id,
+                cuotasCreadas,
+                totalCuotas: venta.cuotas.length,
+                montoTotalRecalculado: venta.montoTotal,
+                montoPagadoRecalculado: venta.montoPagado
+            }
+        });
+
+    } catch (error) {
+        console.error('Error al agregar cuotas:', error);
+
+        if (error.name === 'CastError') {
+            return res.status(400).json({
+                ok: false,
+                message: 'ID de venta inválido'
+            });
+        }
+
+        if (error.name === 'ValidationError') {
+            const mensajes = Object.values(error.errors).map(err => err.message);
+            return res.status(400).json({
+                ok: false,
+                message: mensajes.join('. ')
+            });
+        }
+
+        return res.status(500).json({
+            ok: false,
+            message: `Error al agregar cuotas: ${error.message}`
+        });
+    }
+};
+
 
 
 module.exports = {
@@ -1793,5 +2118,6 @@ module.exports = {
     //metodos temporales
     crearVenta3,
     eliminarVenta,
-    editarVenta
+    editarVenta,
+    agregarCuotasVenta
 };

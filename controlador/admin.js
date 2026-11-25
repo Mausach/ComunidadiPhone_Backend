@@ -2,6 +2,7 @@ const bcryptjs = require('bcrypt');
 const jwt = require("jsonwebtoken");
 const Usuario = require('../modelos/Usuario');
 const Cliente = require('../modelos/Cliente');
+const Venta = require('../modelos/Venta');
 
 
 // Crear usuario empleado
@@ -375,10 +376,12 @@ const CambiarEstadoUsuario = async (req, res) => {
     }
 };
 
-//updateclientes
+// ==========================================
+// ✏️ ACTUALIZAR CLIENTE (con sincronización a Ventas)
+// ==========================================
 const actualizarCliente = async (req, res) => {
     try {
-        const { id } = req.params; // El ID del cliente a editar
+        const { id } = req.params;
         const {
             nombre,
             apellido,
@@ -403,28 +406,29 @@ const actualizarCliente = async (req, res) => {
             });
         }
 
+        // 👈 Guardamos el DNI ORIGINAL para buscar las ventas después
+        const dniOriginal = cliente.dni;
+
         // ==========================================
         // 2. CONSTRUIR OBJETO DE ACTUALIZACIÓN
         // ==========================================
-        // Solo agregamos al objeto los campos que vienen en el body (no undefined)
         const updates = {};
 
         if (nombre !== undefined) updates.nombre = nombre.trim();
         if (apellido !== undefined) updates.apellido = apellido.trim();
         if (direccion !== undefined) updates.direccion = direccion.trim();
-        
-        // Los campos que se pueden enviar como null/vacíos
+
         if (telefono !== undefined) updates.telefono = telefono ? telefono.trim() : null;
         if (telefono2 !== undefined) updates.telefono2 = telefono2 ? telefono2.trim() : null;
         if (email !== undefined) updates.email = email ? email.toLowerCase().trim() : null;
-        
+
         if (situacionCrediticia !== undefined) updates.situacionCrediticia = situacionCrediticia;
         if (activo !== undefined) updates.activo = activo;
 
         // ==========================================
         // 3. VALIDACIONES DE UNICIDAD (DNI, CUIL, EMAIL)
         // ==========================================
-        
+
         // Validar DNI
         if (dni !== undefined && dni !== cliente.dni) {
             const existeDni = await Cliente.findOne({ dni: dni.trim(), _id: { $ne: id } });
@@ -439,7 +443,6 @@ const actualizarCliente = async (req, res) => {
 
         // Validar CUIL
         if (cuil !== undefined && cuil !== cliente.cuil) {
-            // Si cuil viene vacío o null, permitimos borrarlo
             if (cuil && cuil.trim() !== '') {
                 const existeCuil = await Cliente.findOne({ cuil: cuil.trim(), _id: { $ne: id } });
                 if (existeCuil) {
@@ -476,23 +479,50 @@ const actualizarCliente = async (req, res) => {
         const clienteActualizado = await Cliente.findByIdAndUpdate(
             id,
             { $set: updates },
-            { 
-                new: true, // Devuelve el documento modificado
-                runValidators: true // Ejecuta las validaciones del Schema
+            {
+                new: true,
+                runValidators: true
             }
-        ).select('-__v -createdAt -updatedAt'); // Excluimos campos no necesarios
+        ).select('-__v -createdAt -updatedAt');
 
-        res.status(200).json({
+        // ==========================================
+        // 5. 🔄 SINCRONIZAR VENTAS
+        //    Buscamos por el DNI ORIGINAL y actualizamos
+        //    los campos que se hayan modificado
+        // ==========================================
+        const camposVenta = ['nombre', 'apellido', 'dni', 'telefono', 'telefono2', 'email', 'direccion'];
+        const ventaUpdates = {};
+
+        camposVenta.forEach(campo => {
+            if (updates[campo] !== undefined) {
+                ventaUpdates[`cliente.${campo}`] = updates[campo];
+            }
+        });
+
+        let ventasActualizadas = 0;
+
+        if (Object.keys(ventaUpdates).length > 0) {
+            const resultado = await Venta.updateMany(
+                { 'cliente.dni': dniOriginal },   // 👈 busca por DNI VIEJO
+                { $set: ventaUpdates }
+            );
+            ventasActualizadas = resultado.modifiedCount;
+        }
+
+        // ==========================================
+        // 6. RESPUESTA
+        // ==========================================
+        return res.status(200).json({
             ok: true,
             message: 'Cliente actualizado correctamente',
             cliente: clienteActualizado,
-            camposActualizados: Object.keys(updates)
+            camposActualizados: Object.keys(updates),
+            ventasSincronizadas: ventasActualizadas
         });
 
     } catch (error) {
         console.error('Error al actualizar cliente:', error);
 
-        // Manejar error de clave duplicada por si acaso se escapó alguna validación
         if (error.code === 11000) {
             const campo = Object.keys(error.keyPattern)[0];
             return res.status(400).json({
@@ -501,7 +531,6 @@ const actualizarCliente = async (req, res) => {
             });
         }
 
-        // Manejar error de validación de Mongoose
         if (error.name === 'ValidationError') {
             const mensajes = Object.values(error.errors).map(err => err.message);
             return res.status(400).json({
@@ -510,7 +539,7 @@ const actualizarCliente = async (req, res) => {
             });
         }
 
-        res.status(500).json({
+        return res.status(500).json({
             ok: false,
             message: 'Error interno del servidor. Por favor contacte al administrador'
         });
