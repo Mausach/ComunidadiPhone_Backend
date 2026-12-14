@@ -377,7 +377,7 @@ const CambiarEstadoUsuario = async (req, res) => {
 };
 
 // ==========================================
-// ✏️ ACTUALIZAR CLIENTE (con sincronización a Ventas)
+// ✏️ ACTUALIZAR CLIENTE (con sincronización a Ventas + referencia_dir)
 // ==========================================
 const actualizarCliente = async (req, res) => {
     try {
@@ -391,6 +391,7 @@ const actualizarCliente = async (req, res) => {
             telefono2,
             email,
             direccion,
+            referencia_dir,   // 👈 NUEVO
             situacionCrediticia,
             activo
         } = req.body;
@@ -406,21 +407,29 @@ const actualizarCliente = async (req, res) => {
             });
         }
 
-        // 👈 Guardamos el DNI ORIGINAL para buscar las ventas después
         const dniOriginal = cliente.dni;
 
         // ==========================================
         // 2. CONSTRUIR OBJETO DE ACTUALIZACIÓN
         // ==========================================
         const updates = {};
+        const camposAUnset = [];
 
         if (nombre !== undefined) updates.nombre = nombre.trim();
         if (apellido !== undefined) updates.apellido = apellido.trim();
         if (direccion !== undefined) updates.direccion = direccion.trim();
 
+        // 👇 NUEVO: referencia_dir (opcional, se puede setear o limpiar)
+        if (referencia_dir !== undefined) {
+            if (referencia_dir && referencia_dir.trim() !== '') {
+                updates.referencia_dir = referencia_dir.trim();
+            } else {
+                camposAUnset.push('referencia_dir');
+            }
+        }
+
         if (telefono !== undefined) updates.telefono = telefono ? telefono.trim() : null;
         if (telefono2 !== undefined) updates.telefono2 = telefono2 ? telefono2.trim() : null;
-        if (email !== undefined) updates.email = email ? email.toLowerCase().trim() : null;
 
         if (situacionCrediticia !== undefined) updates.situacionCrediticia = situacionCrediticia;
         if (activo !== undefined) updates.activo = activo;
@@ -453,7 +462,7 @@ const actualizarCliente = async (req, res) => {
                 }
                 updates.cuil = cuil.trim();
             } else {
-                updates.cuil = null;
+                camposAUnset.push('cuil');
             }
         }
 
@@ -469,26 +478,33 @@ const actualizarCliente = async (req, res) => {
                 }
                 updates.email = email.toLowerCase().trim();
             } else {
-                updates.email = null;
+                camposAUnset.push('email');
             }
         }
 
         // ==========================================
         // 4. ACTUALIZAR CLIENTE
         // ==========================================
+        const updateQuery = { $set: updates };
+
+        if (camposAUnset.length > 0) {
+            updateQuery.$unset = camposAUnset.reduce((acc, campo) => {
+                acc[campo] = '';
+                return acc;
+            }, {});
+        }
+
         const clienteActualizado = await Cliente.findByIdAndUpdate(
             id,
-            { $set: updates },
+            updateQuery,
             {
-                new: true,
+                returnDocument: 'after',
                 runValidators: true
             }
         ).select('-__v -createdAt -updatedAt');
 
         // ==========================================
         // 5. 🔄 SINCRONIZAR VENTAS
-        //    Buscamos por el DNI ORIGINAL y actualizamos
-        //    los campos que se hayan modificado
         // ==========================================
         const camposVenta = ['nombre', 'apellido', 'dni', 'telefono', 'telefono2', 'email', 'direccion'];
         const ventaUpdates = {};
@@ -503,7 +519,7 @@ const actualizarCliente = async (req, res) => {
 
         if (Object.keys(ventaUpdates).length > 0) {
             const resultado = await Venta.updateMany(
-                { 'cliente.dni': dniOriginal },   // 👈 busca por DNI VIEJO
+                { 'cliente.dni': dniOriginal },
                 { $set: ventaUpdates }
             );
             ventasActualizadas = resultado.modifiedCount;
@@ -517,6 +533,7 @@ const actualizarCliente = async (req, res) => {
             message: 'Cliente actualizado correctamente',
             cliente: clienteActualizado,
             camposActualizados: Object.keys(updates),
+            camposEliminados: camposAUnset,
             ventasSincronizadas: ventasActualizadas
         });
 

@@ -1960,6 +1960,7 @@ const listarClientes = async (req, res) => {
             telefono2: cliente.telefono2 || '',
             email: cliente.email || '',
             direccion: cliente.direccion || '',
+            referencia_dir: cliente.referencia_dir || '',   // 👈 AGREGAR ESTA LÍNEA
             situacionCrediticia: cliente.situacionCrediticia || null,
             activo: cliente.activo,
             createdAt: cliente.createdAt,

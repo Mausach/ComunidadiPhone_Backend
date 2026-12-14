@@ -8,28 +8,28 @@ const clienteSchema = new Schema({
         unique: true,
         trim: true
     },
-    
+
     cuil: {
         type: String,
         unique: true,
         sparse: true,  // Permite múltiples null sin conflicto
         trim: true,
-       
+
     },
-    
+
     // === Datos Personales ===
     nombre: {
         type: String,
         required: [true, 'El nombre es obligatorio'],
         trim: true
     },
-    
+
     apellido: {
         type: String,
         required: [true, 'El apellido es obligatorio'],
         trim: true
     },
-    
+
     // === Contacto ===
     telefono: {
         type: String,
@@ -42,33 +42,38 @@ const clienteSchema = new Schema({
         trim: true,
         default: null
     },
-    
+
     email: {
         type: String,
         unique: true,
         sparse: true,  // Permite múltiples null sin conflicto
         lowercase: true,
         trim: true,
-        
+
     },
-    
+
     // === Ubicación ===
     direccion: {
         type: String,
         required: [true, 'La dirección es obligatoria'],
         trim: true
     },
-
-      // === referencia de direccion ===
+    
     referencia_dir: {
         type: String,
         trim: true
     },
-    
+
+    // === referencia de direccion ===
+    referencia_dir: {
+        type: String,
+        trim: true
+    },
+
     // === Scoring Crediticio ===
     situacionCrediticia: {
         type: Number,
-        min: 1, 
+        min: 1,
         /*
         1-normal
         2-monitoreo atraso leve
@@ -79,7 +84,7 @@ const clienteSchema = new Schema({
         max: 5,
         default: null
     },
-    
+
     // === Metadata ===
     activo: {
         type: Boolean,
@@ -92,7 +97,7 @@ const clienteSchema = new Schema({
 });
 
 // === Virtuals ===
-clienteSchema.virtual('nombreCompleto').get(function() {
+clienteSchema.virtual('nombreCompleto').get(function () {
     return `${this.nombre} ${this.apellido}`; //me permite mostrar nombre completo en ves de por separado
 });
 

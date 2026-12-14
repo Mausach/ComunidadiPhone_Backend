@@ -7,9 +7,6 @@ const Venta = require('../modelos/Venta');
 // ==========================================
 // 📥 CARGAR EQUIPO AL STOCK (origen: 'stock')
 // ==========================================
-// ==========================================
-// 📥 CARGAR EQUIPO AL STOCK (origen: 'stock')
-// ==========================================
 const cargarEquipo = async (req, res) => {
     try {
         const {
@@ -19,15 +16,16 @@ const cargarEquipo = async (req, res) => {
             imei,
             color,
             bateria,
-            serie,          // 👈 NUEVO
-            ios,            // 👈 NUEVO
-            accesorios,     // 👈 NUEVO
+            serie,
+            ios,
+            accesorios,
             localidad,
             estado,
             precioCompra,
             precioVenta,
             proveedor,
             fechaIngreso,
+            bloqueo,          // 👈 NUEVO
             notas
         } = req.body;
 
@@ -99,6 +97,49 @@ const cargarEquipo = async (req, res) => {
             : [];
 
         // ==========================================
+        // 👇 NUEVO: PROCESAR BLOQUEO
+        // ==========================================
+        let bloqueoProcesado = {
+            tieneSistema: false,
+            estaBloqueado: false,
+            tipo: null,
+            fechaBloqueo: null,
+            bloqueadoPor: null
+        };
+
+        if (bloqueo && typeof bloqueo === 'object') {
+            // tieneSistema
+            if (bloqueo.tieneSistema !== undefined) {
+                bloqueoProcesado.tieneSistema = Boolean(bloqueo.tieneSistema);
+            }
+
+            // estaBloqueado (solo si tieneSistema es true)
+            if (bloqueo.estaBloqueado !== undefined) {
+                const quiereBloquear = Boolean(bloqueo.estaBloqueado);
+
+                if (quiereBloquear && !bloqueoProcesado.tieneSistema) {
+                    return res.status(400).json({
+                        ok: false,
+                        message: 'No se puede crear un equipo bloqueado sin sistema de bloqueo (tieneSistema: false)'
+                    });
+                }
+
+                bloqueoProcesado.estaBloqueado = quiereBloquear;
+            }
+
+            // tipo
+            if (bloqueo.tipo !== undefined) {
+                bloqueoProcesado.tipo = bloqueo.tipo || null;
+            }
+
+            // Si se crea ya bloqueado, setear fecha y usuario
+            if (bloqueoProcesado.estaBloqueado) {
+                bloqueoProcesado.fechaBloqueo = new Date();
+                bloqueoProcesado.bloqueadoPor = req.usuario?.nombre || 'Sistema';
+            }
+        }
+
+        // ==========================================
         // PREPARAR DATOS
         // ==========================================
         const nuevoEquipo = new Equipos({
@@ -109,9 +150,9 @@ const cargarEquipo = async (req, res) => {
             imei: imei?.trim() || '',
             color: color?.trim() || '',
             bateria: bateria?.trim() || '',
-            serie: serie?.trim() || '',           // 👈 NUEVO
-            ios: ios?.trim() || '',               // 👈 NUEVO
-            accesorios: accesoriosNormalizados,   // 👈 NUEVO
+            serie: serie?.trim() || '',
+            ios: ios?.trim() || '',
+            accesorios: accesoriosNormalizados,
             localidad: localidad?.trim().toLowerCase() || '',
             estado: estado || 'sellado',
             precioCompra,
@@ -127,6 +168,7 @@ const cargarEquipo = async (req, res) => {
             fechaRecepcion: null,
             fechaVenta: null,
             disponible: true,
+            bloqueo: bloqueoProcesado,   // 👈 NUEVO
             ventaOrigen: null,
             ventaAsociada: null,
             notas: notas ? notas.map(nota => ({
@@ -138,6 +180,25 @@ const cargarEquipo = async (req, res) => {
                 tipo: nota.tipo || 'general'
             })) : []
         });
+
+        // ==========================================
+        // 👇 NUEVO: NOTA AUTOMÁTICA SI SE CREA BLOQUEADO
+        // ==========================================
+        if (bloqueoProcesado.estaBloqueado) {
+            nuevoEquipo.notas.push({
+                texto: `🔒 EQUIPO CREADO BLOQUEADO (${bloqueoProcesado.tipo || 'sin tipo'}) | Por: ${bloqueoProcesado.bloqueadoPor}`,
+                fecha: new Date(),
+                usuario: { nombre: bloqueoProcesado.bloqueadoPor },
+                tipo: 'importante'
+            });
+        } else if (bloqueoProcesado.tieneSistema) {
+            nuevoEquipo.notas.push({
+                texto: `🔐 EQUIPO CREADO CON SISTEMA DE BLOQUEO (${bloqueoProcesado.tipo || 'sin tipo'}) | Estado: desbloqueado`,
+                fecha: new Date(),
+                usuario: { nombre: req.usuario?.nombre || 'Sistema' },
+                tipo: 'general'
+            });
+        }
 
         // ==========================================
         // GUARDAR
@@ -297,7 +358,7 @@ const cargarEquipoCanje = async (req, res) => {
 };
 
 // ==========================================
-// ✏️ EDITAR EQUIPO
+// ✏️ EDITAR EQUIPO (con historial automático + bloqueo + equipos vendidos)
 // ==========================================
 const editarEquipo = async (req, res) => {
     try {
@@ -309,9 +370,9 @@ const editarEquipo = async (req, res) => {
             imei,
             color,
             bateria,
-            serie,          // 👈 NUEVO
-            ios,            // 👈 NUEVO
-            accesorios,     // 👈 NUEVO
+            serie,
+            ios,
+            accesorios,
             localidad,
             estado,
             precioCompra,
@@ -319,6 +380,7 @@ const editarEquipo = async (req, res) => {
             valorTasado,
             proveedor,
             disponible,
+            bloqueo,
             notas,
             agregarNota
         } = req.body;
@@ -336,19 +398,27 @@ const editarEquipo = async (req, res) => {
         }
 
         // ==========================================
-        // VALIDAR QUE NO ESTÉ VENDIDO
+        // 👇 VALIDAR EQUIPO VENDIDO (solo campos permitidos)
         // ==========================================
-        if (equipo.ventaAsociada && equipo.fechaVenta) {
-            return res.status(400).json({
-                ok: false,
-                message: 'No se puede editar un equipo que ya ha sido vendido'
-            });
+        const esEquipoVendido = equipo.ventaAsociada && equipo.fechaVenta;
+
+        if (esEquipoVendido) {
+            const camposPermitidos = ['bloqueo', 'notas', 'agregarNota', 'estado'];
+            const camposEnviados = Object.keys(req.body);
+            const camposNoPermitidos = camposEnviados.filter(c => !camposPermitidos.includes(c));
+
+            if (camposNoPermitidos.length > 0) {
+                return res.status(400).json({
+                    ok: false,
+                    message: `Equipo ya vendido: solo se permite editar bloqueo, notas y estado. Campos no permitidos: ${camposNoPermitidos.join(', ')}`
+                });
+            }
         }
 
         // ==========================================
-        // VALIDAR PRECIOS (solo stock)
+        // VALIDAR PRECIOS (solo stock y NO vendido)
         // ==========================================
-        if (equipo.origen === 'stock' && (precioCompra !== undefined || precioVenta !== undefined)) {
+        if (!esEquipoVendido && equipo.origen === 'stock' && (precioCompra !== undefined || precioVenta !== undefined)) {
             let nuevoPrecioCompra = precioCompra !== undefined ? precioCompra : equipo.precioCompra;
             let nuevoPrecioVenta = precioVenta !== undefined ? precioVenta : equipo.precioVenta;
 
@@ -375,9 +445,9 @@ const editarEquipo = async (req, res) => {
         }
 
         // ==========================================
-        // VALIDAR IMEI (si se actualiza)
+        // VALIDAR IMEI (si se actualiza y NO está vendido)
         // ==========================================
-        if (imei && imei !== equipo.imei) {
+        if (!esEquipoVendido && imei && imei !== equipo.imei) {
             if (!/^\d{15}$/.test(imei)) {
                 return res.status(400).json({
                     ok: false,
@@ -400,114 +470,247 @@ const editarEquipo = async (req, res) => {
         }
 
         // ==========================================
-        // ACTUALIZAR DATOS BÁSICOS
+        // ACUMULADOR DE CAMBIOS PARA NOTA
         // ==========================================
+        const cambiosParaNota = [];
         const camposActualizados = {};
 
-        if (nombre) {
-            equipo.nombre = nombre.trim();
-            camposActualizados.nombre = nombre.trim();
-        }
+        const formatearValor = (valor) => {
+            if (valor === null || valor === undefined || valor === '') return 'vacío';
+            if (Array.isArray(valor)) return valor.length > 0 ? valor.join(', ') : 'vacío';
+            if (typeof valor === 'number') return valor.toLocaleString('es-AR');
+            return String(valor);
+        };
 
-        if (modelo !== undefined) {
-            equipo.modelo = modelo?.trim() || '';
-            camposActualizados.modelo = modelo?.trim() || '';
-        }
+        // ==========================================
+        // ACTUALIZAR DATOS BÁSICOS (solo si NO está vendido)
+        // ==========================================
+        if (!esEquipoVendido) {
+            if (nombre && nombre.trim() !== equipo.nombre) {
+                cambiosParaNota.push(`nombre: "${equipo.nombre}" → "${nombre.trim()}"`);
+                equipo.nombre = nombre.trim();
+                camposActualizados.nombre = nombre.trim();
+            }
 
-        if (capacidad !== undefined) {
-            equipo.capacidad = capacidad?.trim() || '';
-            camposActualizados.capacidad = capacidad?.trim() || '';
-        }
+            if (modelo !== undefined && (modelo?.trim() || '') !== equipo.modelo) {
+                cambiosParaNota.push(`modelo: "${equipo.modelo || 'vacío'}" → "${modelo?.trim() || 'vacío'}"`);
+                equipo.modelo = modelo?.trim() || '';
+                camposActualizados.modelo = equipo.modelo;
+            }
 
-        if (imei) {
-            equipo.imei = imei.trim();
-            camposActualizados.imei = imei.trim();
-        }
+            if (capacidad !== undefined && (capacidad?.trim() || '') !== equipo.capacidad) {
+                cambiosParaNota.push(`capacidad: "${equipo.capacidad || 'vacío'}" → "${capacidad?.trim() || 'vacío'}"`);
+                equipo.capacidad = capacidad?.trim() || '';
+                camposActualizados.capacidad = equipo.capacidad;
+            }
 
-        if (color !== undefined) {
-            equipo.color = color?.trim() || '';
-            camposActualizados.color = color?.trim() || '';
-        }
+            if (imei && imei.trim() !== equipo.imei) {
+                cambiosParaNota.push(`IMEI: "${equipo.imei || 'vacío'}" → "${imei.trim()}"`);
+                equipo.imei = imei.trim();
+                camposActualizados.imei = imei.trim();
+            }
 
-        if (bateria !== undefined) {
-            equipo.bateria = bateria?.trim() || '';
-            camposActualizados.bateria = bateria?.trim() || '';
+            if (color !== undefined && (color?.trim() || '') !== equipo.color) {
+                cambiosParaNota.push(`color: "${equipo.color || 'vacío'}" → "${color?.trim() || 'vacío'}"`);
+                equipo.color = color?.trim() || '';
+                camposActualizados.color = equipo.color;
+            }
+
+            if (bateria !== undefined && (bateria?.trim() || '') !== equipo.bateria) {
+                cambiosParaNota.push(`batería: "${equipo.bateria || 'vacío'}" → "${bateria?.trim() || 'vacío'}"`);
+                equipo.bateria = bateria?.trim() || '';
+                camposActualizados.bateria = equipo.bateria;
+            }
+
+            if (serie !== undefined && (serie?.trim() || '') !== equipo.serie) {
+                cambiosParaNota.push(`serie: "${equipo.serie || 'vacío'}" → "${serie?.trim() || 'vacío'}"`);
+                equipo.serie = serie?.trim() || '';
+                camposActualizados.serie = equipo.serie;
+            }
+
+            if (ios !== undefined && (ios?.trim() || '') !== equipo.ios) {
+                cambiosParaNota.push(`iOS: "${equipo.ios || 'vacío'}" → "${ios?.trim() || 'vacío'}"`);
+                equipo.ios = ios?.trim() || '';
+                camposActualizados.ios = equipo.ios;
+            }
+
+            if (accesorios !== undefined) {
+                const accesoriosNuevos = Array.isArray(accesorios)
+                    ? accesorios
+                        .map(a => (typeof a === 'string' ? a.trim() : ''))
+                        .filter(a => a.length > 0)
+                    : [];
+
+                const accesoriosAnteriores = equipo.accesorios || [];
+
+                if (JSON.stringify(accesoriosNuevos) !== JSON.stringify(accesoriosAnteriores)) {
+                    cambiosParaNota.push(`accesorios: [${formatearValor(accesoriosAnteriores)}] → [${formatearValor(accesoriosNuevos)}]`);
+                    equipo.accesorios = accesoriosNuevos;
+                    camposActualizados.accesorios = accesoriosNuevos;
+                }
+            }
+
+            if (localidad !== undefined) {
+                const localidadNueva = localidad?.trim().toLowerCase() || '';
+                if (localidadNueva !== equipo.localidad) {
+                    cambiosParaNota.push(`localidad: "${equipo.localidad || 'vacío'}" → "${localidadNueva || 'vacío'}"`);
+                    equipo.localidad = localidadNueva;
+                    camposActualizados.localidad = localidadNueva;
+                }
+            }
+
+            if (precioCompra !== undefined && equipo.origen === 'stock' && precioCompra !== equipo.precioCompra) {
+                cambiosParaNota.push(`precioCompra: $${formatearValor(equipo.precioCompra)} → $${formatearValor(precioCompra)}`);
+                equipo.precioCompra = precioCompra;
+                camposActualizados.precioCompra = precioCompra;
+            }
+
+            if (precioVenta !== undefined && equipo.origen === 'stock' && precioVenta !== equipo.precioVenta) {
+                cambiosParaNota.push(`precioVenta: $${formatearValor(equipo.precioVenta)} → $${formatearValor(precioVenta)}`);
+                equipo.precioVenta = precioVenta;
+                camposActualizados.precioVenta = precioVenta;
+            }
+
+            if (valorTasado !== undefined && equipo.origen === 'canje' && valorTasado !== equipo.valorTasado) {
+                cambiosParaNota.push(`valorTasado: $${formatearValor(equipo.valorTasado)} → $${formatearValor(valorTasado)}`);
+                equipo.valorTasado = valorTasado;
+                camposActualizados.valorTasado = valorTasado;
+            }
+
+            if (disponible !== undefined && disponible !== equipo.disponible) {
+                cambiosParaNota.push(`disponible: ${equipo.disponible} → ${disponible}`);
+                equipo.disponible = disponible;
+                camposActualizados.disponible = disponible;
+            }
+
+            // Actualizar proveedor (solo stock)
+            if (proveedor && equipo.origen === 'stock') {
+                const camposProveedor = ['nombre', 'telefono', 'email', 'factura'];
+
+                camposProveedor.forEach(campo => {
+                    if (proveedor[campo] !== undefined) {
+                        const valorAnterior = equipo.proveedor?.[campo] || '';
+                        const valorNuevo = proveedor[campo]?.trim() || '';
+
+                        if (valorAnterior !== valorNuevo) {
+                            cambiosParaNota.push(`proveedor.${campo}: "${valorAnterior || 'vacío'}" → "${valorNuevo || 'vacío'}"`);
+
+                            if (!equipo.proveedor) equipo.proveedor = {};
+                            equipo.proveedor[campo] = valorNuevo;
+                        }
+                    }
+                });
+
+                camposActualizados.proveedor = equipo.proveedor;
+            }
         }
 
         // ==========================================
-        // NUEVOS CAMPOS: serie, ios, accesorios
+        // ESTADO (permitido siempre, incluso vendido)
         // ==========================================
-        if (serie !== undefined) {
-            equipo.serie = serie?.trim() || '';
-            camposActualizados.serie = equipo.serie;
-        }
-
-        if (ios !== undefined) {
-            equipo.ios = ios?.trim() || '';
-            camposActualizados.ios = equipo.ios;
-        }
-
-        if (accesorios !== undefined) {
-            // Permitimos mandar [] para vaciar el array
-            equipo.accesorios = Array.isArray(accesorios)
-                ? accesorios
-                    .map(a => (typeof a === 'string' ? a.trim() : ''))
-                    .filter(a => a.length > 0)
-                : [];
-            camposActualizados.accesorios = equipo.accesorios;
-        }
-
-        if (localidad !== undefined) {
-            equipo.localidad = localidad?.trim().toLowerCase() || '';
-            camposActualizados.localidad = localidad?.trim().toLowerCase() || '';
-        }
-
-        if (estado) {
+        if (estado && estado !== equipo.estado) {
+            cambiosParaNota.push(`estado: "${equipo.estado}" → "${estado}"`);
             equipo.estado = estado;
             camposActualizados.estado = estado;
         }
 
-        if (precioCompra !== undefined && equipo.origen === 'stock') {
-            equipo.precioCompra = precioCompra;
-            camposActualizados.precioCompra = precioCompra;
-        }
+        // ==========================================
+        // MANEJO DEL BLOQUEO (permitido siempre)
+        // ==========================================
+        if (bloqueo && typeof bloqueo === 'object') {
+            if (!equipo.bloqueo) {
+                equipo.bloqueo = {
+                    tieneSistema: false,
+                    estaBloqueado: false,
+                    tipo: null,
+                    fechaBloqueo: null,
+                    bloqueadoPor: null
+                };
+            }
 
-        if (precioVenta !== undefined && equipo.origen === 'stock') {
-            equipo.precioVenta = precioVenta;
-            camposActualizados.precioVenta = precioVenta;
-        }
+            // --- tieneSistema ---
+            if (bloqueo.tieneSistema !== undefined) {
+                const tieneSistemaAnterior = equipo.bloqueo.tieneSistema;
+                const tieneSistemaNuevo = Boolean(bloqueo.tieneSistema);
 
-        if (valorTasado !== undefined && equipo.origen === 'canje') {
-            equipo.valorTasado = valorTasado;
-            camposActualizados.valorTasado = valorTasado;
-        }
+                if (tieneSistemaAnterior !== tieneSistemaNuevo) {
+                    cambiosParaNota.push(`bloqueo.tieneSistema: ${tieneSistemaAnterior} → ${tieneSistemaNuevo}`);
+                    equipo.bloqueo.tieneSistema = tieneSistemaNuevo;
 
-        if (disponible !== undefined) {
-            equipo.disponible = disponible;
-            camposActualizados.disponible = disponible;
+                    if (!tieneSistemaNuevo && equipo.bloqueo.estaBloqueado) {
+                        cambiosParaNota.push(`bloqueo.estaBloqueado: true → false (forzado al quitar sistema)`);
+                        equipo.bloqueo.estaBloqueado = false;
+                        equipo.bloqueo.fechaBloqueo = null;
+                        equipo.bloqueo.bloqueadoPor = null;
+                    }
+                }
+            }
+
+            // --- estaBloqueado ---
+            if (bloqueo.estaBloqueado !== undefined) {
+                const estaBloqueadoAnterior = equipo.bloqueo.estaBloqueado;
+                const estaBloqueadoNuevo = Boolean(bloqueo.estaBloqueado);
+
+                if (estaBloqueadoNuevo && !equipo.bloqueo.tieneSistema) {
+                    return res.status(400).json({
+                        ok: false,
+                        message: 'No se puede bloquear un equipo que no tiene sistema de bloqueo (tieneSistema: false)'
+                    });
+                }
+
+                if (estaBloqueadoAnterior !== estaBloqueadoNuevo) {
+                    equipo.bloqueo.estaBloqueado = estaBloqueadoNuevo;
+
+                    if (estaBloqueadoNuevo) {
+                        equipo.bloqueo.fechaBloqueo = new Date();
+                        equipo.bloqueo.bloqueadoPor = req.usuario?.nombre || 'Sistema';
+
+                        cambiosParaNota.push(`🔒 BLOQUEADO (${equipo.bloqueo.tipo || 'sin tipo'}): ${estaBloqueadoAnterior} → true | Por: ${equipo.bloqueo.bloqueadoPor}`);
+                    } else {
+                        const fechaAnterior = equipo.bloqueo.fechaBloqueo;
+                        const porAnterior = equipo.bloqueo.bloqueadoPor;
+
+                        equipo.bloqueo.fechaBloqueo = null;
+                        equipo.bloqueo.bloqueadoPor = null;
+
+                        cambiosParaNota.push(`🔓 DESBLOQUEADO: ${estaBloqueadoAnterior} → false${porAnterior ? ` | Bloqueado por: ${porAnterior}` : ''}${fechaAnterior ? ` | Desde: ${new Date(fechaAnterior).toLocaleDateString('es-AR')}` : ''}`);
+                    }
+                }
+            }
+
+            // --- tipo ---
+            if (bloqueo.tipo !== undefined) {
+                const tipoAnterior = equipo.bloqueo.tipo;
+                const tipoNuevo = bloqueo.tipo || null;
+
+                if (tipoAnterior !== tipoNuevo) {
+                    cambiosParaNota.push(`bloqueo.tipo: "${tipoAnterior || 'ninguno'}" → "${tipoNuevo || 'ninguno'}"`);
+                    equipo.bloqueo.tipo = tipoNuevo;
+                }
+            }
+
+            camposActualizados.bloqueo = equipo.bloqueo;
+            equipo.markModified('bloqueo');
         }
 
         // ==========================================
-        // ACTUALIZAR PROVEEDOR (solo stock)
+        // NOTA DE AUDITORÍA (una sola)
         // ==========================================
-        if (proveedor && equipo.origen === 'stock') {
-            if (proveedor.nombre !== undefined) {
-                equipo.proveedor.nombre = proveedor.nombre?.trim() || '';
-            }
-            if (proveedor.telefono !== undefined) {
-                equipo.proveedor.telefono = proveedor.telefono?.trim() || '';
-            }
-            if (proveedor.email !== undefined) {
-                equipo.proveedor.email = proveedor.email?.trim() || '';
-            }
-            if (proveedor.factura !== undefined) {
-                equipo.proveedor.factura = proveedor.factura?.trim() || '';
-            }
-            camposActualizados.proveedor = equipo.proveedor;
+        if (cambiosParaNota.length > 0) {
+            if (!equipo.notas) equipo.notas = [];
+            equipo.notas.push({
+                texto: `[EDICIÓN] ${cambiosParaNota.join(' | ')}`,
+                fecha: new Date(),
+                usuario: {
+                    nombre: req.usuario?.nombre || 'Sistema'
+                },
+                tipo: 'importante'
+            });
+            camposActualizados.notaAuditoria = true;
         }
 
         // ==========================================
-        // AGREGAR NOTA (si viene)
+        // AGREGAR NOTA MANUAL (si viene)
         // ==========================================
         if (agregarNota) {
             if (!agregarNota.texto) {

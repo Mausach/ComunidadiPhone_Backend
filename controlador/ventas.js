@@ -7,6 +7,9 @@ const EqupoCanjes = require("../modelos/EqupoCanjes");
 const Venta = require("../modelos/Venta");
 
 
+// ==========================================
+// 👤 CREAR CLIENTE (con referencia_dir)
+// ==========================================
 const crearCliente = async (req, res) => {
     const {
         nombre,
@@ -17,7 +20,7 @@ const crearCliente = async (req, res) => {
         telefono2,
         email,
         direccion,
-        referencia_dir,   // 👈 NUEVO
+        referencia_dir,
         situacionCrediticia
     } = req.body;
 
@@ -70,7 +73,6 @@ const crearCliente = async (req, res) => {
         if (telefono && telefono.trim() !== '') datosCliente.telefono = telefono.trim();
         if (telefono2 && telefono2.trim() !== '') datosCliente.telefono2 = telefono2.trim();
         if (email && email.trim() !== '') datosCliente.email = email.trim().toLowerCase();
-        // 👈 NUEVO: referencia_dir opcional
         if (referencia_dir && referencia_dir.trim() !== '') datosCliente.referencia_dir = referencia_dir.trim();
         if (situacionCrediticia !== undefined && situacionCrediticia !== null && situacionCrediticia !== '') {
             datosCliente.situacionCrediticia = parseInt(situacionCrediticia, 10);
@@ -810,8 +812,9 @@ const crearVenta2 = async (req, res) => {
     }
 };
 
+
 // ==========================================
-// 📝 CREAR VENTA 3 (Temporal - Reconecta canjes huérfanos)
+// 📝 CREAR VENTA 3 (Temporal - Reconecta canjes huérfanos + bloqueo)
 // ==========================================
 const crearVenta3 = async (req, res) => {
     try {
@@ -1118,7 +1121,6 @@ const crearVenta3 = async (req, res) => {
                     frecuencia: frecuencia || 'mensual'
                 });
 
-                // 👇 FIX: montoTotal = cuotas + valorTasado (coherente con sistema1/2)
                 montoTotal = (montoCuota * cantidadCuotas) + equipoCanje.valorTasado;
                 frecuenciaCuota = frecuencia || 'mensual';
                 break;
@@ -1136,7 +1138,6 @@ const crearVenta3 = async (req, res) => {
             montoPagadoInicial += cuotasGeneradas[0].montoCuota;
         }
 
-        // plan_canje_cuotas: el valor tasado cuenta como pago inicial
         if (tipoVenta === 'plan_canje_cuotas' && equipoCanje?.valorTasado) {
             montoPagadoInicial += equipoCanje.valorTasado;
         }
@@ -1280,6 +1281,13 @@ const crearVenta3 = async (req, res) => {
                 equipoExistente = await Equipos.findOne({ imei: equipoCanje.imei });
             }
 
+            // 👇 PROCESAR BLOQUEO DEL EQUIPO CANJE
+            const bloqueoCanje = equipoCanje.bloqueo || {};
+            const tieneSistemaCanje = Boolean(bloqueoCanje.tieneSistema);
+            const estaBloqueadoCanje = tieneSistemaCanje && Boolean(bloqueoCanje.estaBloqueado);
+            const tipoBloqueoCanje = bloqueoCanje.tipo || null;
+            const usuarioBloqueo = vendedor || req.usuario?.nombre || 'Sistema';
+
             if (equipoExistente) {
                 // Validar que no esté vinculado a otra venta activa
                 if (equipoExistente.ventaOrigen) {
@@ -1299,6 +1307,33 @@ const crearVenta3 = async (req, res) => {
                 console.log(`🔄 Reconectando equipo canje: ${equipoExistente.nombre} (IMEI: ${equipoExistente.imei})`);
 
                 equipoExistente.ventaOrigen = ventaGuardada._id;
+
+                // 👇 Actualizar bloqueo SOLO si viene en el payload
+                if (equipoCanje.bloqueo) {
+                    if (!equipoExistente.bloqueo) {
+                        equipoExistente.bloqueo = {
+                            tieneSistema: false,
+                            estaBloqueado: false,
+                            tipo: null,
+                            fechaBloqueo: null,
+                            bloqueadoPor: null
+                        };
+                    }
+
+                    equipoExistente.bloqueo.tieneSistema = tieneSistemaCanje;
+                    equipoExistente.bloqueo.tipo = tipoBloqueoCanje;
+                    equipoExistente.bloqueo.estaBloqueado = estaBloqueadoCanje;
+
+                    if (estaBloqueadoCanje && !equipoExistente.bloqueo.fechaBloqueo) {
+                        equipoExistente.bloqueo.fechaBloqueo = new Date();
+                        equipoExistente.bloqueo.bloqueadoPor = usuarioBloqueo;
+                    } else if (!estaBloqueadoCanje) {
+                        equipoExistente.bloqueo.fechaBloqueo = null;
+                        equipoExistente.bloqueo.bloqueadoPor = null;
+                    }
+
+                    equipoExistente.markModified('bloqueo');
+                }
 
                 equipoExistente.notas.push({
                     texto: `[RECONEXIÓN POR CANJE] Equipo reconectado a venta #${ventaGuardada._id} (Contrato N° ${ventaGuardada.numeroContratoFormateado || numeroContrato}). Valor tasado: $${equipoCanje.valorTasado}. Cliente: ${clienteDB.nombre} ${clienteDB.apellido}`,
@@ -1328,6 +1363,14 @@ const crearVenta3 = async (req, res) => {
                     fechaIngreso: new Date(),
                     fechaRecepcion: fechaRealizadaARG,
                     disponible: true,
+                    // 👇 BLOQUEO DEL EQUIPO CANJE
+                    bloqueo: {
+                        tieneSistema: tieneSistemaCanje,
+                        estaBloqueado: estaBloqueadoCanje,
+                        tipo: tipoBloqueoCanje,
+                        fechaBloqueo: estaBloqueadoCanje ? new Date() : null,
+                        bloqueadoPor: estaBloqueadoCanje ? usuarioBloqueo : null
+                    },
                     notas: [{
                         texto: `[INGRESO POR CANJE] Equipo ingresado como canje en venta #${ventaGuardada._id} (Contrato N° ${ventaGuardada.numeroContratoFormateado || numeroContrato}). Valor tasado: $${equipoCanje.valorTasado}. Cliente: ${clienteDB.nombre} ${clienteDB.apellido}`,
                         fecha: new Date(),
@@ -1337,6 +1380,23 @@ const crearVenta3 = async (req, res) => {
                         tipo: 'importante'
                     }]
                 };
+
+                // 👇 Si viene bloqueado, agregar nota adicional
+                if (estaBloqueadoCanje) {
+                    datosEquipoCanje.notas.push({
+                        texto: `🔒 EQUIPO CANJE INGRESADO BLOQUEADO (${tipoBloqueoCanje || 'sin tipo'}) | Por: ${usuarioBloqueo}`,
+                        fecha: new Date(),
+                        usuario: { nombre: usuarioBloqueo },
+                        tipo: 'importante'
+                    });
+                } else if (tieneSistemaCanje) {
+                    datosEquipoCanje.notas.push({
+                        texto: `🔐 EQUIPO CANJE INGRESADO CON SISTEMA DE BLOQUEO (${tipoBloqueoCanje || 'sin tipo'}) | Estado: desbloqueado`,
+                        fecha: new Date(),
+                        usuario: { nombre: vendedor || req.usuario?.nombre || 'Sistema' },
+                        tipo: 'general'
+                    });
+                }
 
                 await Equipos.create(datosEquipoCanje);
             }

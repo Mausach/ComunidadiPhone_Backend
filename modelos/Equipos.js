@@ -137,6 +137,34 @@ const equipoSchema = new Schema({
     },
 
     // ==========================================
+    // BLOQUEO REMOTO (sistema de bloqueo)
+    // ==========================================
+    bloqueo: {
+        tieneSistema: {
+            type: Boolean,
+            default: false
+        },
+        estaBloqueado: {
+            type: Boolean,
+            default: false
+        },
+        tipo: {
+            type: String,
+            enum: ['icloud', 'mdm', 'google', 'samsung', 'otro', null],
+            default: null
+        },
+        fechaBloqueo: {
+            type: Date,
+            default: null
+        },
+        bloqueadoPor: {
+            type: String,
+            default: null,
+            trim: true
+        }
+    },
+
+    // ==========================================
     // REFERENCIA A VENTA ORIGEN (solo canje)
     // ==========================================
     ventaOrigen: {
@@ -186,6 +214,8 @@ equipoSchema.index({ origen: 1, disponible: 1 });
 equipoSchema.index({ localidad: 1 });
 equipoSchema.index({ estado: 1 });
 equipoSchema.index({ nombre: 1 });
+equipoSchema.index({ 'bloqueo.tieneSistema': 1 });
+equipoSchema.index({ 'bloqueo.estaBloqueado': 1 });
 
 // ==========================================
 // EXPORTACIÓN
